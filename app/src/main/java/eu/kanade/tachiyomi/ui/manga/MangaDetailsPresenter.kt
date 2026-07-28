@@ -84,6 +84,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -240,10 +241,12 @@ class MangaDetailsPresenter(
 
         preferences.recommendationSourceEnabled(manga.source)
             .changes()
+            .drop(1)
             .onEach { loadRecommendations() }
             .launchIn(presenterScope)
         preferences.recommendationSourceInterval(manga.source)
             .changes()
+            .drop(1)
             .onEach { loadRecommendations() }
             .launchIn(presenterScope)
 
@@ -551,7 +554,14 @@ class MangaDetailsPresenter(
             view?.updateRecommendations()
             return
         }
-        val target = "${manga.source}:${manga.url}"
+        val metadataFingerprint = listOf(
+            manga.initialized,
+            manga.author,
+            manga.artist,
+            manga.genre,
+            manga.description,
+        ).joinToString("|").hashCode()
+        val target = "${manga.source}:${manga.url}:$metadataFingerprint"
         if (!forceRefresh && recommendationTarget == target && recommendationJob?.isActive == true) return
         if (!forceRefresh && recommendationTarget == target && recommendationRows.isFinal) {
             view?.updateRecommendations()
@@ -592,12 +602,18 @@ class MangaDetailsPresenter(
         if (local == null) {
             local = Manga.create(sourceManga.url, sourceManga.title, source.id).apply {
                 copyFrom(sourceManga)
-                initialized = sourceManga.initialized
+                // Recommendation cards may originate from search results whose source marks them
+                // initialized even though they do not contain detail metadata. Always let the
+                // details screen perform one canonical source refresh before treating them as
+                // fully initialized.
+                initialized = false
             }
             local.id = insertManga.await(local)
         } else if (!local.favorite) {
             local.title = sourceManga.title
             local.copyFrom(sourceManga)
+            local.initialized = false
+            updateManga.await(local.toMangaUpdate())
         }
         return local
     }

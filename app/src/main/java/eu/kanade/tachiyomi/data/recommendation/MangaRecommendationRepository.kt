@@ -42,13 +42,32 @@ class MangaRecommendationRepository(
         navigationAncestors: Set<String> = emptySet(),
         aniListId: Long? = null,
     ): Flow<RecommendationRows> = channelFlow {
-        if (source !is CatalogueSource || !policies.get(source.id).enabled || manga.url.isBlank()) {
+        val policy = policies.get(source.id)
+        if (source !is CatalogueSource || !policy.enabled || manga.url.isBlank()) {
             send(RecommendationRows(isFinal = true))
             return@channelFlow
         }
 
-        val targetIdentity = RecommendationMetadata.identity(source.id, manga)
-        val cacheKey = CacheKey(source.id, targetIdentity.canonicalUrl, fingerprint(manga))
+        val budget = RequestBudget(12)
+        val rateLimited = AtomicBoolean(false)
+        val targetManga = if (RecommendationMetadata.extractTags(manga).isEmpty()) {
+            withTimeoutOrNull(8_000L) {
+                hydrateIfNeeded(
+                    source = source,
+                    manga = manga,
+                    needsDetails = true,
+                    policy = policy,
+                    budget = budget,
+                    detailBudget = RequestBudget(1),
+                    rateLimited = rateLimited,
+                )
+            } ?: manga
+        } else {
+            manga
+        }
+
+        val targetIdentity = RecommendationMetadata.identity(source.id, targetManga)
+        val cacheKey = CacheKey(source.id, targetIdentity.canonicalUrl, fingerprint(targetManga))
         if (!forceRefresh) {
             RecommendationResultCache.get(cacheKey, now())?.let {
                 send(it.copy(isFinal = true))
@@ -61,21 +80,20 @@ class MangaRecommendationRepository(
         val excluded = navigationAncestors + targetIdentity.keys
         val keywords = RecommendationKeywordFilter.parse(preferences.recommendationKeywordFilter().get())
         val localPool = runCatching {
-            getManga.awaitRecommendationCandidates(source.id, manga.url)
+            getManga.awaitRecommendationCandidates(source.id, targetManga.url)
                 .map { it.copy() }
                 .filter { RecommendationKeywordFilter.accepts(it, keywords) }
         }.getOrElse {
             Logger.w(it) { "Unable to load local recommendation candidates" }
             emptyList()
         }
-        val targetCreators = RecommendationMetadata.extractCreators(manga)
+        val targetCreators = RecommendationMetadata.extractCreators(targetManga)
             .mapTo(linkedSetOf(), CreatorIdentity::normalizedName)
-        val profile = RecommendationRanking.tagProfile(manga, localPool)
+        val profile = RecommendationRanking.tagProfile(targetManga, localPool)
         val frequency = RecommendationRanking.documentFrequency(localPool)
         val exposureSnapshot = exposure.snapshot(source.id)
-        val policy = policies.get(source.id)
-        val budget = RequestBudget(12)
-        val rateLimited = AtomicBoolean(false)
+        val creatorDetailBudget = RequestBudget(2)
+        val similarDetailBudget = RequestBudget(4)
 
         fun allowed(item: SManga): Boolean {
             val identity = RecommendationMetadata.identity(source.id, item)
@@ -210,14 +228,17 @@ class MangaRecommendationRepository(
             return@channelFlow
         }
 
-        val hardTimeout = if (policy.minRequestIntervalMillis > 0L) 20_000L else 8_000L
+        // The row is progressive, so a longer background deadline does not delay cards that are
+        // already verified. Some sources regularly need more than eight seconds for a details
+        // request followed by a search; cancelling at that point produced a permanently empty row.
+        val hardTimeout = 20_000L
         val completed = withTimeoutOrNull(hardTimeout) {
             supervisorScope {
                 val creatorJob = launch {
                     targetCreators.take(2).forEach { creator ->
                         if (rateLimited.get() || networkCreator.size >= 24) return@forEach
                         val route = runCatching {
-                            val identity = RecommendationMetadata.extractCreators(manga)
+                            val identity = RecommendationMetadata.extractCreators(targetManga)
                                 .firstOrNull { it.normalizedName == creator }
                                 ?: CreatorIdentity(creator, creator)
                             RecommendationFilterRouter.routeCreator(source.getFilterList(), identity)
@@ -234,6 +255,7 @@ class MangaRecommendationRepository(
                                 needsDetails = RecommendationMetadata.extractCreators(result).isEmpty(),
                                 policy = policy,
                                 budget = budget,
+                                detailBudget = creatorDetailBudget,
                                 rateLimited = rateLimited,
                             )
                             if (hydrated != null && creatorMatches(hydrated) && allowed(hydrated)) {
@@ -289,6 +311,7 @@ class MangaRecommendationRepository(
                                 needsDetails = RecommendationMetadata.extractTags(result).isEmpty(),
                                 policy = policy,
                                 budget = budget,
+                                detailBudget = similarDetailBudget,
                                 rateLimited = rateLimited,
                             ) ?: result
                             networkSimilar += RecommendationCandidate(
@@ -318,6 +341,7 @@ class MangaRecommendationRepository(
                                 needsDetails = RecommendationMetadata.extractTags(result).isEmpty(),
                                 policy = policy,
                                 budget = budget,
+                                detailBudget = similarDetailBudget,
                                 rateLimited = rateLimited,
                             ) ?: if (routed.strongEvidence) result else return@forEachIndexed
                             val verifiedManga = if (
@@ -351,7 +375,12 @@ class MangaRecommendationRepository(
         )
         RecommendationResultCache.put(cacheKey, final, now())
         send(final)
-        if (!completed) Logger.d { "Recommendation lookup reached its quality deadline" }
+        Logger.d {
+            "Recommendation lookup source=${source.id} local=${localPool.size} " +
+                "targetTags=${profile.allTags.size} routes=${profile.routeTags.size} " +
+                "creator=${final.creatorWorks.size} similar=${final.similarManga.size} " +
+                "requests=${budget.usedCount} completed=$completed"
+        }
     }
 
     private suspend fun <T> request(
@@ -389,9 +418,11 @@ class MangaRecommendationRepository(
         needsDetails: Boolean,
         policy: RecommendationSourcePolicy,
         budget: RequestBudget,
+        detailBudget: RequestBudget,
         rateLimited: AtomicBoolean,
     ): SManga? {
         if (!needsDetails) return manga
+        if (!detailBudget.tryAcquire()) return null
         val detail = request(source, policy, budget, rateLimited) {
             source.getMangaDetails(manga.copy())
         } ?: return null
@@ -451,7 +482,16 @@ class MangaRecommendationRepository(
 
     private class RequestBudget(private val max: Int) {
         private val used = AtomicInteger()
-        fun tryAcquire(): Boolean = used.incrementAndGet() <= max
+        val usedCount: Int
+            get() = used.get().coerceAtMost(max)
+
+        fun tryAcquire(): Boolean {
+            while (true) {
+                val current = used.get()
+                if (current >= max) return false
+                if (used.compareAndSet(current, current + 1)) return true
+            }
+        }
     }
 
     private data class CacheKey(
