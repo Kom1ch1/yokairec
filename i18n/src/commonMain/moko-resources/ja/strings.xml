@@ -1075,4 +1075,18 @@
     <string name="crash_screen_description">%s が予期しないエラーに遭遇しました。このメッセージをスクリーンショットにしてクラッシュログを保存し、GitHub Issue に共有することをお勧めします。</string>
     <string name="crash_screen_restart_application">アプリを再起動</string>
     <string name="refresh">更新</string>
+    <string name="recommendation_more_by_creators">同じ作者の作品</string>
+    <string name="recommendation_similar_manga">似ている漫画</string>
+    <string name="recommendation_source_settings">ソース別おすすめ設定</string>
+    <string name="recommendation_source_settings_summary">ソースごとにおすすめの有効化とリクエスト頻度を設定します</string>
+    <string name="recommendation_source_enabled_summary">このソースから作者作品と類似漫画を表示します</string>
+    <string name="recommendation_request_rate">%s のリクエスト頻度</string>
+    <string name="recommendation_rate_unlimited">無制限</string>
+    <string name="recommendation_rate_4_second">1 秒あたり 4 回</string>
+    <string name="recommendation_rate_2_second">1 秒あたり 2 回</string>
+    <string name="recommendation_rate_1_second">1 秒あたり 1 回</string>
+    <string name="recommendation_rate_1_2_seconds">2 秒に 1 回</string>
+    <string name="recommendation_rate_1_5_seconds">5 秒に 1 回</string>
+    <string name="recommendation_keyword_filter">おすすめ除外キーワード</string>
+    <string name="recommendation_keyword_filter_summary">カンマ区切り。キーワードを含むおすすめを非表示にします。</string>
 </resources>

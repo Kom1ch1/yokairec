@@ -60,6 +60,21 @@ class PreferencesHelper(val context: Context, val preferenceStore: PreferenceSto
     fun getStringPref(key: String, default: String = "") = preferenceStore.getString(key, default)
     fun getStringSet(key: String, default: Set<String>) = preferenceStore.getStringSet(key, default)
 
+    fun recommendationSourceEnabled(sourceId: Long) =
+        preferenceStore.getBoolean("recommendation_source_${sourceId}_enabled_v1", true)
+
+    fun recommendationSourceInterval(sourceId: Long) =
+        preferenceStore.getInt("recommendation_source_${sourceId}_interval_v1", 0)
+
+    fun recommendationCooldownUntil(sourceId: Long) =
+        preferenceStore.getLong("recommendation_source_${sourceId}_cooldown_until_v1", 0L)
+
+    fun recommendationRateLimitCount(sourceId: Long) =
+        preferenceStore.getInt("recommendation_source_${sourceId}_rate_limit_count_v1", 0)
+
+    fun recommendationKeywordFilter() =
+        preferenceStore.getString("recommendation_keyword_filter_v1", "")
+
     fun startingTab() = preferenceStore.getInt(Keys.startingTab, 0)
     fun backReturnsToStart() = preferenceStore.getBoolean(Keys.backToStart, true)
 

@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.data.track.anilist.dto.ALAddMangaResult
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALCurrentUserResult
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALOAuth
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALSearchResult
+import eu.kanade.tachiyomi.data.track.anilist.dto.ALRecommendationsResult
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALUserListMangaQueryResult
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.network.POST
@@ -96,6 +97,35 @@ class AnilistApi(val client: OkHttpClient, interceptor: AnilistInterceptor) {
                     .parseAs<ALSearchResult>()
                     .data.page.media
                     .map { it.toALManga().toTrack() }
+            }
+        }
+    }
+
+    suspend fun recommendations(mediaId: Long): List<Set<String>> {
+        return withIOContext {
+            val payload = buildJsonObject {
+                put("query", recommendationsQuery())
+                putJsonObject("variables") {
+                    put("id", mediaId)
+                }
+            }
+            with(json) {
+                authClient.newCall(POST(API_URL, body = payload.toString().toRequestBody(jsonMime)))
+                    .awaitSuccess()
+                    .parseAs<ALRecommendationsResult>()
+                    .data.media?.recommendations?.nodes.orEmpty()
+                    .mapNotNull { node ->
+                        node.mediaRecommendation?.let { media ->
+                            buildSet {
+                                media.title.userPreferred?.let(::add)
+                                media.title.english?.let(::add)
+                                media.title.romaji?.let(::add)
+                                media.title.native?.let(::add)
+                                addAll(media.synonyms)
+                            }.filter(String::isNotBlank).toSet().takeIf(Set<String>::isNotEmpty)
+                        }
+                    }
+                    .take(4)
             }
         }
     }
@@ -265,6 +295,27 @@ class AnilistApi(val client: OkHttpClient, interceptor: AnilistInterceptor) {
                 |}
             |}
             |
+            """.trimMargin()
+
+        fun recommendationsQuery() =
+            """
+            |query Recommendations(${'$'}id: Int) {
+                |Media(id: ${'$'}id, type: MANGA) {
+                    |recommendations(sort: RATING_DESC, page: 1, perPage: 4) {
+                        |nodes {
+                            |mediaRecommendation {
+                                |title {
+                                    |romaji
+                                    |english
+                                    |native
+                                    |userPreferred
+                                |}
+                                |synonyms
+                            |}
+                        |}
+                    |}
+                |}
+            |}
             """.trimMargin()
 
         fun findLibraryMangaQuery() =

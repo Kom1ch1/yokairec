@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.data.database.models.bookmarkedFilter
 import eu.kanade.tachiyomi.data.database.models.chapterOrder
 import eu.kanade.tachiyomi.data.database.models.downloadedFilter
 import eu.kanade.tachiyomi.data.database.models.prepareCoverUpdate
+import eu.kanade.tachiyomi.data.database.models.create
 import eu.kanade.tachiyomi.data.database.models.readFilter
 import eu.kanade.tachiyomi.data.database.models.removeCover
 import eu.kanade.tachiyomi.data.database.models.sortDescending
@@ -30,6 +31,10 @@ import eu.kanade.tachiyomi.data.download.model.DownloadQueue
 import eu.kanade.tachiyomi.data.library.CustomMangaManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.preference.PreferencesHelper
+import eu.kanade.tachiyomi.data.recommendation.MangaRecommendationRepository
+import eu.kanade.tachiyomi.data.recommendation.RecommendationNavigationTrail
+import eu.kanade.tachiyomi.data.recommendation.RecommendationRows
+import eu.kanade.tachiyomi.data.recommendation.RecommendationSourcePolicyStore
 import eu.kanade.tachiyomi.data.track.EnhancedTrackService
 import eu.kanade.tachiyomi.data.track.TrackManager
 import eu.kanade.tachiyomi.data.track.TrackService
@@ -95,6 +100,7 @@ import yokai.domain.chapter.interactor.UpdateChapter
 import yokai.domain.history.interactor.GetHistory
 import yokai.domain.library.custom.model.CustomMangaInfo
 import yokai.domain.manga.interactor.GetManga
+import yokai.domain.manga.interactor.InsertManga
 import yokai.domain.manga.interactor.UpdateManga
 import yokai.domain.manga.models.MangaUpdate
 import yokai.domain.manga.models.cover
@@ -125,6 +131,7 @@ class MangaDetailsPresenter(
     private val getTrack: GetTrack by injectLazy()
     private val insertTrack: InsertTrack by injectLazy()
     private val getHistory: GetHistory by injectLazy()
+    private val insertManga: InsertManga by injectLazy()
 
     private val networkPreferences: NetworkPreferences by injectLazy()
 
@@ -136,6 +143,15 @@ class MangaDetailsPresenter(
 
     private val customMangaManager: CustomMangaManager by injectLazy()
     private val mangaShortcutManager: MangaShortcutManager by injectLazy()
+    private val recommendationRepository by lazy {
+        MangaRecommendationRepository(preferences, getManga)
+    }
+    private var recommendationJob: Job? = null
+    private var recommendationTarget: String? = null
+    var recommendationRows: RecommendationRows = RecommendationRows()
+        private set
+    var recommendationFavoriteUrls: Set<String> = emptySet()
+        private set
 
     val source: Source by lazy { sourceManager.getOrStub(manga.source) }
 
@@ -241,6 +257,7 @@ class MangaDetailsPresenter(
             }
 
             setTrackItems()
+            loadRecommendations()
         }
 
         refreshTracking(false)
@@ -511,7 +528,74 @@ class MangaDetailsPresenter(
             withUIContext {
                 view?.updateChapters()
             }
+            loadRecommendations(forceRefresh = true)
         }
+    }
+
+    fun loadRecommendations(forceRefresh: Boolean = false) {
+        if (!::manga.isInitialized) return
+        if (!RecommendationSourcePolicyStore(preferences).get(manga.source).enabled) {
+            recommendationJob?.cancel()
+            recommendationTarget = null
+            recommendationRows = RecommendationRows(isFinal = true)
+            recommendationFavoriteUrls = emptySet()
+            view?.updateRecommendations()
+            return
+        }
+        val target = "${manga.source}:${manga.url}"
+        if (!forceRefresh && recommendationTarget == target && recommendationJob?.isActive == true) return
+        if (!forceRefresh && recommendationTarget == target && recommendationRows.isFinal) {
+            view?.updateRecommendations()
+            return
+        }
+        recommendationJob?.cancel()
+        recommendationTarget = target
+        if (forceRefresh) {
+            recommendationRows = RecommendationRows()
+            recommendationFavoriteUrls = emptySet()
+            view?.updateRecommendations()
+        }
+        recommendationJob = presenterScope.launchIO {
+            recommendationRepository.observe(
+                source = source,
+                manga = manga.copy(),
+                forceRefresh = forceRefresh,
+                navigationAncestors = RecommendationNavigationTrail.keys(manga.source),
+                aniListId = tracks.firstOrNull { it.sync_id == TrackManager.ANILIST }?.media_id,
+            ).collectLatest { rows ->
+                if (recommendationTarget != target) return@collectLatest
+                recommendationRows = rows
+                recommendationFavoriteUrls = (rows.creatorWorks + rows.similarManga)
+                    .mapNotNull { item ->
+                        getManga.awaitByUrlAndSource(item.url, manga.source)
+                            ?.takeIf(Manga::favorite)
+                            ?.url
+                    }
+                    .toSet()
+                withUIContext { view?.updateRecommendations() }
+            }
+        }
+    }
+
+    suspend fun recommendationToLocal(sourceManga: SManga): Manga {
+        check(source.id == manga.source) { "Recommendation source changed while opening a card" }
+        var local = getManga.awaitByUrlAndSource(sourceManga.url, source.id)
+        if (local == null) {
+            local = Manga.create(sourceManga.url, sourceManga.title, source.id).apply {
+                copyFrom(sourceManga)
+                initialized = sourceManga.initialized
+            }
+            local.id = insertManga.await(local)
+        } else if (!local.favorite) {
+            local.title = sourceManga.title
+            local.copyFrom(sourceManga)
+        }
+        return local
+    }
+
+    fun markRecommendationFavorite(url: String) {
+        recommendationFavoriteUrls = recommendationFavoriteUrls + url
+        view?.updateRecommendations()
     }
 
     private fun trimException(e: java.lang.Exception): String {

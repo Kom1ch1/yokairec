@@ -1189,4 +1189,20 @@
     <string name="crash_screen_restart_application">Restart the application</string>
 
     <string name="refresh">Refresh</string>
+
+    <!-- Manga recommendations -->
+    <string name="recommendation_more_by_creators">More by the same creators</string>
+    <string name="recommendation_similar_manga">Similar manga</string>
+    <string name="recommendation_source_settings">Source recommendations</string>
+    <string name="recommendation_source_settings_summary">Enable recommendations and control their request rate for each source</string>
+    <string name="recommendation_source_enabled_summary">Show creator and similar manga recommendations from this source</string>
+    <string name="recommendation_request_rate">%s request rate</string>
+    <string name="recommendation_rate_unlimited">Unlimited</string>
+    <string name="recommendation_rate_4_second">4 requests per second</string>
+    <string name="recommendation_rate_2_second">2 requests per second</string>
+    <string name="recommendation_rate_1_second">1 request per second</string>
+    <string name="recommendation_rate_1_2_seconds">1 request every 2 seconds</string>
+    <string name="recommendation_rate_1_5_seconds">1 request every 5 seconds</string>
+    <string name="recommendation_keyword_filter">Excluded recommendation keywords</string>
+    <string name="recommendation_keyword_filter_summary">Comma-separated words. Matching recommendations are hidden.</string>
 </resources>

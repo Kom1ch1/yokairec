@@ -65,11 +65,13 @@ import eu.kanade.tachiyomi.data.database.models.vibrantCoverColor
 import eu.kanade.tachiyomi.data.download.DownloadJob
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
+import eu.kanade.tachiyomi.data.recommendation.RecommendationNavigationTrail
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.databinding.MangaDetailsControllerBinding
 import eu.kanade.tachiyomi.domain.manga.models.Manga
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.icon
+import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.base.MaterialMenuSheet
 import eu.kanade.tachiyomi.ui.base.SmallToolbarInterface
@@ -829,6 +831,10 @@ class MangaDetailsController :
         addMangaHeader()
         colorToolbar(binding.recycler.canScrollVertically(-1))
         updateMenuVisibility(activityBinding?.toolbar?.menu)
+    }
+
+    fun updateRecommendations() {
+        getHeader()?.bindRecommendations()
     }
 
     private fun addMangaHeader() {
@@ -1682,6 +1688,54 @@ class MangaDetailsController :
         val view = view ?: return
         snack?.dismiss()
         snack = view.snack(view.context.getString(MR.strings.added_to_library))
+    }
+
+    override fun onRecommendationClick(manga: SManga) {
+        viewScope.launchIO {
+            val local = presenter.recommendationToLocal(manga)
+            RecommendationNavigationTrail.record(presenter.manga.source, presenter.manga)
+            withUIContext {
+                router.pushController(MangaDetailsController(local, true).withFadeTransaction())
+            }
+        }
+    }
+
+    override fun onRecommendationLongClick(manga: SManga, onAdded: () -> Unit) {
+        val view = view ?: return
+        val activity = activity ?: return
+        viewScope.launchIO {
+            val local = presenter.recommendationToLocal(manga)
+            if (local.favorite) {
+                withUIContext { onAdded() }
+                return@launchIO
+            }
+            withUIContext { snack?.dismiss() }
+            snack = local.addOrRemoveToFavorites(
+                presenter.preferences,
+                view,
+                activity,
+                presenter.sourceManager,
+                this@MangaDetailsController,
+                onMangaAdded = {
+                    presenter.markRecommendationFavorite(local.url)
+                    viewScope.launchUI {
+                        onAdded()
+                        showAddedSnack()
+                    }
+                },
+                onMangaMoved = {
+                    presenter.markRecommendationFavorite(local.url)
+                    viewScope.launchUI { onAdded() }
+                },
+                onMangaDeleted = {},
+                scope = viewScope,
+            )
+            if (snack?.duration == Snackbar.LENGTH_INDEFINITE) {
+                withUIContext {
+                    (activity as? MainActivity)?.setUndoSnackBar(snack)
+                }
+            }
+        }
     }
 
     override fun mangaPresenter(): MangaDetailsPresenter = presenter

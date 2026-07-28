@@ -962,4 +962,18 @@
     <string name="app_settings">应用设置</string>
     <string name="pref_debug_info">调试信息</string>
     <string name="label_background_activity">后台活动</string>
+    <string name="recommendation_more_by_creators">同创作者作品</string>
+    <string name="recommendation_similar_manga">相似漫画</string>
+    <string name="recommendation_source_settings">来源推荐设置</string>
+    <string name="recommendation_source_settings_summary">按来源开关推荐并控制推荐请求速率</string>
+    <string name="recommendation_source_enabled_summary">显示此来源的同创作者和相似漫画推荐</string>
+    <string name="recommendation_request_rate">%s 请求速率</string>
+    <string name="recommendation_rate_unlimited">不限制</string>
+    <string name="recommendation_rate_4_second">每秒 4 次</string>
+    <string name="recommendation_rate_2_second">每秒 2 次</string>
+    <string name="recommendation_rate_1_second">每秒 1 次</string>
+    <string name="recommendation_rate_1_2_seconds">每 2 秒 1 次</string>
+    <string name="recommendation_rate_1_5_seconds">每 5 秒 1 次</string>
+    <string name="recommendation_keyword_filter">推荐屏蔽关键词</string>
+    <string name="recommendation_keyword_filter_summary">使用逗号分隔；包含关键词的推荐将被隐藏。</string>
 </resources>
