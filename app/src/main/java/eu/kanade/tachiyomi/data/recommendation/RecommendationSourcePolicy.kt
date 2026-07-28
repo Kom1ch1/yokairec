@@ -20,14 +20,14 @@ class RecommendationSourcePolicyStore(
     }
 
     fun setEnabled(sourceId: Long, enabled: Boolean) {
-        preferences.recommendationSourceEnabled(sourceId).set(enabled)
         RecommendationTaskRegistry.cancel(sourceId)
+        preferences.recommendationSourceEnabled(sourceId).set(enabled)
     }
 
     fun setInterval(sourceId: Long, interval: Long) {
         require(interval in SUPPORTED_INTERVALS)
-        preferences.recommendationSourceInterval(sourceId).set(interval.toInt())
         RecommendationTaskRegistry.cancel(sourceId)
+        preferences.recommendationSourceInterval(sourceId).set(interval.toInt())
     }
 
     companion object {

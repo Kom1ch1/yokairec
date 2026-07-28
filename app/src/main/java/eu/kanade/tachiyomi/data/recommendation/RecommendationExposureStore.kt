@@ -4,7 +4,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class RecommendationExposure(
-    val key: String,
+    val keys: Set<String>,
     val shownAtMillis: Long,
 )
 
@@ -13,7 +13,7 @@ internal data class RecommendationExposureSnapshot(
 ) {
     fun indexOf(keys: Set<String>): Int? {
         if (keys.isEmpty()) return null
-        return entries.indexOfFirst { it.key in keys }.takeIf { it >= 0 }
+        return entries.indexOfFirst { it.keys.intersect(keys).isNotEmpty() }.takeIf { it >= 0 }
     }
 }
 
@@ -32,10 +32,9 @@ internal class RecommendationExposureStore(
     fun record(sourceId: Long, identities: List<RecommendationIdentity>) {
         val deque = sourceEntries.getOrPut(sourceId) { ArrayDeque() }
         identities.asReversed().forEach { identity ->
-            identity.keys.forEach { key ->
-                deque.removeAll { it.key == key }
-                deque.addFirst(RecommendationExposure(key, now()))
-            }
+            val keys = identity.keys.ifEmpty { setOf(identity.primaryKey) }
+            deque.removeAll { it.keys.intersect(keys).isNotEmpty() }
+            deque.addFirst(RecommendationExposure(keys, now()))
         }
         while (deque.size > MAX_ENTRIES) deque.removeLast()
         prune(sourceId)
@@ -48,8 +47,15 @@ internal class RecommendationExposureStore(
         if (deque.isEmpty()) sourceEntries.remove(sourceId)
     }
 
-    private companion object {
-        const val MAX_ENTRIES = 40
-        const val TTL_MILLIS = 30 * 60 * 1_000L
+    companion object {
+        private const val MAX_ENTRIES = 40
+        private const val TTL_MILLIS = 30 * 60 * 1_000L
+
+        /**
+         * Presenters are recreated for each manga screen, but exposure history belongs to the
+         * source. Keeping the production store here prevents a new details page from forgetting
+         * everything that was just shown on the previous page.
+         */
+        val shared: RecommendationExposureStore by lazy { RecommendationExposureStore() }
     }
 }

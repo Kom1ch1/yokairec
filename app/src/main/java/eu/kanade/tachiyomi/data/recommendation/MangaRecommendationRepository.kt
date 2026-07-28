@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -31,7 +33,7 @@ class MangaRecommendationRepository(
 ) {
     private val policies = RecommendationSourcePolicyStore(preferences)
     private val scheduler = RecommendationRequestScheduler(preferences, nowMillis = now)
-    private val exposure = RecommendationExposureStore(now)
+    private val exposure = RecommendationExposureStore.shared
 
     fun observe(
         source: Source,
@@ -122,7 +124,14 @@ class MangaRecommendationRepository(
             }.sortedByDescending(ScoredRecommendation::score)
         }
 
-        val localCreator = dedupe(localPool.filter(::creatorMatches)).shuffled().take(10)
+        val localCreator = RecommendationRanking.sample(
+            candidates = dedupe(localPool.filter(::creatorMatches)).map {
+                ScoredRecommendation(it, emptySet(), 0.5)
+            },
+            limit = 10,
+            exposure = exposureSnapshot,
+            identity = { RecommendationMetadata.identity(source.id, it) },
+        )
         val localSimilarScored = scoreSimilar(
             localPool.mapIndexed { index, item ->
                 RecommendationCandidate(item, index + 1, 0.8, verified = true)
@@ -142,40 +151,55 @@ class MangaRecommendationRepository(
             }
         }
         var published = RecommendationRows(localCreator, localSimilar)
-        if (localCreator.isNotEmpty() || localSimilar.isNotEmpty()) send(published)
+        if (localCreator.isNotEmpty() || localSimilar.isNotEmpty()) {
+            exposure.record(
+                source.id,
+                (published.creatorWorks + published.similarManga)
+                    .map { RecommendationMetadata.identity(source.id, it) },
+            )
+            send(published)
+        }
 
         val networkCreator = mutableListOf<SManga>()
         val networkSimilar = mutableListOf<RecommendationCandidate>()
+        val publishMutex = Mutex()
 
         suspend fun publishSimilarCandidates() {
-            val scored = scoreSimilar(
-                localSimilarScored.mapIndexed { index, item ->
-                    RecommendationCandidate(item.manga, index + 1, 0.8, true)
-                } + networkSimilar,
-            )
-            val sampled = RecommendationRanking.sample(
-                candidates = scored,
-                limit = 10,
-                exposure = exposureSnapshot,
-                identity = { RecommendationMetadata.identity(source.id, it) },
-            )
-            val withoutCreator = sampled.filter { candidate ->
-                published.creatorWorks.none {
-                    RecommendationMetadata.sameWork(
-                        RecommendationMetadata.identity(source.id, it),
-                        RecommendationMetadata.identity(source.id, candidate),
-                    )
+            publishMutex.withLock {
+                val scored = scoreSimilar(
+                    localSimilarScored.mapIndexed { index, item ->
+                        RecommendationCandidate(item.manga, index + 1, 0.8, true)
+                    } + networkSimilar,
+                )
+                val sampled = RecommendationRanking.sample(
+                    candidates = scored,
+                    limit = 10,
+                    exposure = exposureSnapshot,
+                    identity = { RecommendationMetadata.identity(source.id, it) },
+                )
+                val withoutCreator = sampled.filter { candidate ->
+                    published.creatorWorks.none {
+                        RecommendationMetadata.sameWork(
+                            RecommendationMetadata.identity(source.id, it),
+                            RecommendationMetadata.identity(source.id, candidate),
+                        )
+                    }
                 }
-            }
-            val appended = appendWithoutReplacing(
-                previous = published.similarManga,
-                candidates = withoutCreator,
-                sourceId = source.id,
-                limit = 10,
-            )
-            if (appended.size > published.similarManga.size) {
-                published = published.copy(similarManga = appended)
-                send(published)
+                val appended = appendWithoutReplacing(
+                    previous = published.similarManga,
+                    candidates = withoutCreator,
+                    sourceId = source.id,
+                    limit = 10,
+                )
+                if (appended.size > published.similarManga.size) {
+                    published = published.copy(similarManga = appended)
+                    exposure.record(
+                        source.id,
+                        (published.creatorWorks + published.similarManga)
+                            .map { RecommendationMetadata.identity(source.id, it) },
+                    )
+                    send(published)
+                }
             }
         }
 
@@ -213,11 +237,27 @@ class MangaRecommendationRepository(
                                 rateLimited = rateLimited,
                             )
                             if (hydrated != null && creatorMatches(hydrated) && allowed(hydrated)) {
-                                networkCreator += hydrated
-                                val mergedCreator = dedupe(published.creatorWorks + networkCreator).take(10)
-                                if (mergedCreator.size > published.creatorWorks.size) {
-                                    published = published.copy(creatorWorks = mergedCreator)
-                                    send(published)
+                                publishMutex.withLock {
+                                    val identity = RecommendationMetadata.identity(source.id, hydrated)
+                                    val alreadyShownAsSimilar = published.similarManga.any {
+                                        RecommendationMetadata.sameWork(
+                                            RecommendationMetadata.identity(source.id, it),
+                                            identity,
+                                        )
+                                    }
+                                    if (!alreadyShownAsSimilar) {
+                                        networkCreator += hydrated
+                                        val mergedCreator = dedupe(published.creatorWorks + networkCreator).take(10)
+                                        if (mergedCreator.size > published.creatorWorks.size) {
+                                            published = published.copy(creatorWorks = mergedCreator)
+                                            exposure.record(
+                                                source.id,
+                                                (published.creatorWorks + published.similarManga)
+                                                    .map { RecommendationMetadata.identity(source.id, it) },
+                                            )
+                                            send(published)
+                                        }
+                                    }
                                 }
                             }
                         }

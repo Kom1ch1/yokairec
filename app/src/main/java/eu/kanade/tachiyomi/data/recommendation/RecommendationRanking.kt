@@ -91,18 +91,34 @@ internal object RecommendationRanking {
         identity: (SManga) -> RecommendationIdentity,
         random: java.util.Random = SecureRandom(),
     ): List<SManga> {
-        val remaining = candidates.distinctBy { identity(it.manga).primaryKey }.toMutableList()
+        val distinct = mutableListOf<ScoredRecommendation>()
+        candidates.forEach { candidate ->
+            val candidateIdentity = identity(candidate.manga)
+            if (distinct.none {
+                    RecommendationMetadata.sameWork(identity(it.manga), candidateIdentity)
+                }
+            ) {
+                distinct += candidate
+            }
+        }
+        val unseen = distinct.filter { exposure.indexOf(identity(it.manga).keys) == null }
+        val remaining = unseen.toMutableList()
+        val previouslyShown = distinct
+            .filterNot { it in unseen }
+            .sortedByDescending { exposure.indexOf(identity(it.manga).keys) }
         val selected = mutableListOf<ScoredRecommendation>()
-        while (remaining.isNotEmpty() && selected.size < limit) {
+        while (selected.size < limit) {
+            if (remaining.isEmpty()) {
+                val oldest = previouslyShown.firstOrNull { it !in selected } ?: break
+                selected += oldest
+                continue
+            }
             val bestScore = remaining.maxOf(ScoredRecommendation::score)
             val weights = remaining.map { candidate ->
                 val diversity = selected.maxOfOrNull { chosen -> jaccard(candidate.tags, chosen.tags) } ?: 0.0
                 val mmr = MMR_LAMBDA * candidate.score - (1.0 - MMR_LAMBDA) * diversity
-                val shownPenalty = exposure.indexOf(identity(candidate.manga).keys)?.let { index ->
-                    1.0 / (2.0 + index)
-                } ?: 1.0
                 exp((candidate.score - bestScore) / TEMPERATURE) *
-                    exp(mmr.coerceIn(-1.0, 1.0)) * shownPenalty
+                    exp(mmr.coerceIn(-1.0, 1.0))
             }
             var needle = random.nextDouble() * weights.sum().coerceAtLeast(1.0e-9)
             var chosenIndex = weights.lastIndex

@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.data.recommendation
 
 import eu.kanade.tachiyomi.data.preference.PreferencesHelper
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.absoluteValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -16,9 +15,6 @@ internal class RecommendationRequestScheduler(
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val monotonicNanos: () -> Long = System::nanoTime,
 ) {
-    private val states = ConcurrentHashMap<Long, State>()
-    private val unlimitedGates = ConcurrentHashMap<Long, Semaphore>()
-
     fun cooldownUntil(sourceId: Long): Long {
         val storedUntil = preferences.recommendationCooldownUntil(sourceId).get()
         return storedUntil.takeIf { it > nowMillis() } ?: 0L
@@ -47,6 +43,9 @@ internal class RecommendationRequestScheduler(
     }
 
     fun recordSuccess(sourceId: Long) {
+        // A slower concurrent request can succeed after another request has already received 429.
+        // That late success must not erase the active server-requested cooldown.
+        if (cooldownUntil(sourceId) > 0L) return
         preferences.recommendationRateLimitCount(sourceId).set(0)
         preferences.recommendationCooldownUntil(sourceId).set(0L)
     }
@@ -54,7 +53,7 @@ internal class RecommendationRequestScheduler(
     fun recordRateLimit(sourceId: Long, retryAfterMillis: Long?): Long {
         val failures = (preferences.recommendationRateLimitCount(sourceId).get() + 1).coerceAtMost(5)
         val base = BACKOFF[failures - 1]
-        val jitter = ((sourceId xor failures.toLong()).hashCode().absoluteValue % 201) * base / 1_000L
+        val jitter = Math.floorMod((sourceId xor failures.toLong()).hashCode(), 201) * base / 1_000L
         val cooldown = retryAfterMillis?.coerceAtLeast(0L) ?: (base + jitter)
         val until = nowMillis() + cooldown
         preferences.recommendationRateLimitCount(sourceId).set(failures)
@@ -68,6 +67,10 @@ internal class RecommendationRequestScheduler(
     }
 
     private companion object {
+        // Repositories belong to manga presenters, while request limits belong to a source.
+        // Sharing the gates prevents two stacked manga pages from producing separate bursts.
+        val states = ConcurrentHashMap<Long, State>()
+        val unlimitedGates = ConcurrentHashMap<Long, Semaphore>()
         val BACKOFF = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L)
     }
 }

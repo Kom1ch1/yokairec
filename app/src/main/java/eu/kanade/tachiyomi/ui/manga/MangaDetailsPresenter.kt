@@ -238,6 +238,15 @@ class MangaDetailsPresenter(
             .onEach { onUpdateManga() }
             .launchIn(presenterScope)
 
+        preferences.recommendationSourceEnabled(manga.source)
+            .changes()
+            .onEach { loadRecommendations() }
+            .launchIn(presenterScope)
+        preferences.recommendationSourceInterval(manga.source)
+            .changes()
+            .onEach { loadRecommendations() }
+            .launchIn(presenterScope)
+
         val fetchMangaNeeded = !manga.initialized || manga.isLocal()
         val fetchChaptersNeeded = runBlocking { getChaptersNow() }.isEmpty() || manga.isLocal()
 
