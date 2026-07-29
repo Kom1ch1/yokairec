@@ -17,7 +17,10 @@ plugins {
     alias(libs.plugins.google.services) apply false
 }
 
-if (gradle.startParameter.taskRequests.toString().contains("standard", true)) {
+val requestedTasks = gradle.startParameter.taskRequests.toString()
+val isIndependentReleaseBuild = requestedTasks.contains("StandardRelease", ignoreCase = true)
+
+if (requestedTasks.contains("standard", ignoreCase = true) && !isIndependentReleaseBuild) {
     apply<CrashlyticsPlugin>()
     apply<GoogleServicesPlugin>()
 }
@@ -97,6 +100,7 @@ android {
         }
         getByName("release") {
             applicationIdSuffix = ".yokai.recs"
+            buildConfigField("Boolean", "INCLUDE_UPDATER", "false")
             isShrinkResources = true
             isMinifyEnabled = true
             proguardFiles("proguard-android-optimize.txt", "proguard-rules.pro")
