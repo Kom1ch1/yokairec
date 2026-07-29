@@ -6,15 +6,14 @@ import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.model.Extension
 import eu.kanade.tachiyomi.extension.model.LoadResult
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
-import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.network.parseAs
 import eu.kanade.tachiyomi.util.system.withIOContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.protobuf.ProtoBuf
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
@@ -28,6 +27,9 @@ internal class ExtensionApi {
     private val networkService: NetworkHelper by injectLazy()
     private val getExtensionRepo: GetExtensionRepo by injectLazy()
     private val updateExtensionRepo: UpdateExtensionRepo by injectLazy()
+    private val storeClient by lazy {
+        ExtensionStoreClient(networkService.client, json, ProtoBuf)
+    }
 
     suspend fun findExtensions(): List<Extension.Available> {
         return withIOContext {
@@ -41,19 +43,12 @@ internal class ExtensionApi {
     private suspend fun getExtensions(
         repo: ExtensionRepo,
     ): List<Extension.Available> {
-        val repoBaseUrl = repo.baseUrl
         return try {
-            val response = networkService.client
-                .newCall(GET("$repoBaseUrl/index.min.json"))
-                .awaitSuccess()
-
-            with(json) {
-                response
-                    .parseAs<List<ExtensionJsonObject>>()
-                    .toExtensions(repoBaseUrl)
-            }
+            storeClient.fetchExtensions(repo)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            Logger.e(e) { "Failed to get extensions from $repoBaseUrl" }
+            Logger.e(e) { "Failed to get extensions from ${repo.baseUrl}" }
             emptyList()
         }
     }
@@ -88,48 +83,8 @@ internal class ExtensionApi {
         }
     }
 
-    private fun List<ExtensionJsonObject>.toExtensions(repoUrl: String): List<Extension.Available> {
-        return this
-            .filter {
-                val libVersion = it.extractLibVersion()
-                libVersion >= ExtensionLoader.LIB_VERSION_MIN && libVersion <= ExtensionLoader.LIB_VERSION_MAX
-            }
-            .map {
-                Extension.Available(
-                    name = it.name.substringAfter("Tachiyomi: "),
-                    pkgName = it.pkg,
-                    versionName = it.version,
-                    versionCode = it.code,
-                    libVersion = it.extractLibVersion(),
-                    lang = it.lang,
-                    isNsfw = it.nsfw == 1,
-                    sources = it.sources ?: emptyList(),
-                    apkName = it.apk,
-                    iconUrl = "$repoUrl/icon/${it.pkg}.png",
-                    repoUrl = repoUrl,
-                )
-            }
-    }
-
     fun getApkUrl(extension: ExtensionManager.ExtensionInfo): String {
+        if (extension.apkName.toHttpUrlOrNull() != null) return extension.apkName
         return "${extension.repoUrl}/apk/${extension.apkName}"
     }
-
-    private fun ExtensionJsonObject.extractLibVersion(): Double {
-        return version.substringBeforeLast('.').toDouble()
-    }
 }
-
-@Serializable
-private data class ExtensionJsonObject(
-    val name: String,
-    val pkg: String,
-    val apk: String,
-    val lang: String,
-    val code: Long,
-    val version: String,
-    val nsfw: Int,
-    val hasReadme: Int = 0,
-    val hasChangelog: Int = 0,
-    val sources: List<Extension.AvailableSource>?,
-)

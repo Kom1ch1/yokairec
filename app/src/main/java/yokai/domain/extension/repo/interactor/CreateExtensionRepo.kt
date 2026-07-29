@@ -1,6 +1,7 @@
 package yokai.domain.extension.repo.interactor
 
 import co.touchlab.kermit.Logger
+import eu.kanade.tachiyomi.extension.api.normalizeExtensionRepoLocation
 import eu.kanade.tachiyomi.network.NetworkHelper
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.injectLazy
@@ -12,8 +13,6 @@ import yokai.domain.extension.repo.service.ExtensionRepoService
 class CreateExtensionRepo(
     private val extensionRepoRepository: ExtensionRepoRepository
 ) {
-    private val repoRegex = """^https://.*/index\.min\.json$""".toRegex()
-
     private val networkService: NetworkHelper by injectLazy()
 
     private val client: OkHttpClient
@@ -22,12 +21,8 @@ class CreateExtensionRepo(
     private val extensionRepoService = ExtensionRepoService(client)
 
     suspend fun await(repoUrl: String): Result {
-        if (!repoUrl.matches(repoRegex)) {
-            return Result.InvalidUrl
-        }
-
-        val baseUrl = repoUrl.removeSuffix("/index.min.json")
-        return extensionRepoService.fetchRepoDetails(baseUrl)?.let { insert(it) } ?: Result.InvalidUrl
+        val location = normalizeExtensionRepoLocation(repoUrl) ?: return Result.InvalidUrl
+        return extensionRepoService.fetchRepoDetails(location)?.let { insert(it) } ?: Result.InvalidUrl
     }
 
     private suspend fun insert(repo: ExtensionRepo): Result {

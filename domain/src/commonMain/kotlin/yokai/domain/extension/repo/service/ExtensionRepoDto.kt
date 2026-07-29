@@ -1,10 +1,13 @@
 package yokai.domain.extension.repo.service
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import yokai.domain.extension.repo.model.ExtensionRepo
 
 @Serializable
 data class ExtensionRepoMetaDto(
+    @SerialName("index_v2")
+    val indexV2: String? = null,
     val meta: ExtensionRepoDto,
 )
 
