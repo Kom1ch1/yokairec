@@ -1087,6 +1087,7 @@
     <string name="recommendation_rate_1_second">1 秒あたり 1 回</string>
     <string name="recommendation_rate_1_2_seconds">2 秒に 1 回</string>
     <string name="recommendation_rate_1_5_seconds">5 秒に 1 回</string>
+    <string name="recommendation_rate_1_10_seconds">10 秒に 1 回</string>
     <string name="recommendation_keyword_filter">おすすめ除外キーワード</string>
     <string name="recommendation_keyword_filter_summary">カンマ区切り。キーワードを含むおすすめを非表示にします。</string>
 </resources>

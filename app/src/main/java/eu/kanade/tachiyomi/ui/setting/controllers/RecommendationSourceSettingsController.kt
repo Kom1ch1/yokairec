@@ -60,8 +60,9 @@ class RecommendationSourceSettingsController : SettingsLegacyController() {
                                 context.getString(MR.strings.recommendation_rate_1_second),
                                 context.getString(MR.strings.recommendation_rate_1_2_seconds),
                                 context.getString(MR.strings.recommendation_rate_1_5_seconds),
+                                context.getString(MR.strings.recommendation_rate_1_10_seconds),
                             )
-                            entryValues = listOf(0, 250, 500, 1_000, 2_000, 5_000)
+                            entryValues = listOf(0, 250, 500, 1_000, 2_000, 5_000, 10_000)
                             defaultValue = 0
                             onChange {
                                 policyStore.setInterval(source.id, (it as Int).toLong())
