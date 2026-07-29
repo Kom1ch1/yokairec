@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.data.database.models.bookmarkedFilter
 import eu.kanade.tachiyomi.data.database.models.chapterOrder
 import eu.kanade.tachiyomi.data.database.models.downloadedFilter
 import eu.kanade.tachiyomi.data.database.models.prepareCoverUpdate
+import eu.kanade.tachiyomi.data.database.models.create
 import eu.kanade.tachiyomi.data.database.models.readFilter
 import eu.kanade.tachiyomi.data.database.models.removeCover
 import eu.kanade.tachiyomi.data.database.models.sortDescending
@@ -30,6 +31,11 @@ import eu.kanade.tachiyomi.data.download.model.DownloadQueue
 import eu.kanade.tachiyomi.data.library.CustomMangaManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.preference.PreferencesHelper
+import eu.kanade.tachiyomi.data.recommendation.MangaRecommendationRepository
+import eu.kanade.tachiyomi.data.recommendation.RecommendationNavigationTrail
+import eu.kanade.tachiyomi.data.recommendation.RecommendationRows
+import eu.kanade.tachiyomi.data.recommendation.RecommendationSourcePolicyStore
+import eu.kanade.tachiyomi.data.recommendation.RecommendationTaskRegistry
 import eu.kanade.tachiyomi.data.track.EnhancedTrackService
 import eu.kanade.tachiyomi.data.track.TrackManager
 import eu.kanade.tachiyomi.data.track.TrackService
@@ -73,12 +79,14 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -95,6 +103,7 @@ import yokai.domain.chapter.interactor.UpdateChapter
 import yokai.domain.history.interactor.GetHistory
 import yokai.domain.library.custom.model.CustomMangaInfo
 import yokai.domain.manga.interactor.GetManga
+import yokai.domain.manga.interactor.InsertManga
 import yokai.domain.manga.interactor.UpdateManga
 import yokai.domain.manga.models.MangaUpdate
 import yokai.domain.manga.models.cover
@@ -125,6 +134,7 @@ class MangaDetailsPresenter(
     private val getTrack: GetTrack by injectLazy()
     private val insertTrack: InsertTrack by injectLazy()
     private val getHistory: GetHistory by injectLazy()
+    private val insertManga: InsertManga by injectLazy()
 
     private val networkPreferences: NetworkPreferences by injectLazy()
 
@@ -136,6 +146,17 @@ class MangaDetailsPresenter(
 
     private val customMangaManager: CustomMangaManager by injectLazy()
     private val mangaShortcutManager: MangaShortcutManager by injectLazy()
+    private val trackManager: TrackManager by injectLazy()
+    private val recommendationRepository by lazy {
+        MangaRecommendationRepository(preferences, getManga, trackManager)
+    }
+    private var recommendationJob: Job? = null
+    private var recommendationTarget: String? = null
+    private val recommendationGeneration = AtomicLong()
+    var recommendationRows: RecommendationRows = RecommendationRows()
+        private set
+    var recommendationFavoriteUrls: Set<String> = emptySet()
+        private set
 
     val source: Source by lazy { sourceManager.getOrStub(manga.source) }
 
@@ -147,7 +168,7 @@ class MangaDetailsPresenter(
     var isLoading = false
     var scrollType = 0
 
-    private val loggedServices by lazy { Injekt.get<TrackManager>().services.filter { it.isLogged } }
+    private val loggedServices by lazy { trackManager.services.filter { it.isLogged } }
     private var tracks = emptyList<Track>()
 
     var trackList: List<TrackItem> = emptyList()
@@ -222,6 +243,17 @@ class MangaDetailsPresenter(
             .onEach { onUpdateManga() }
             .launchIn(presenterScope)
 
+        preferences.recommendationSourceEnabled(manga.source)
+            .changes()
+            .drop(1)
+            .onEach { loadRecommendations() }
+            .launchIn(presenterScope)
+        preferences.recommendationSourceInterval(manga.source)
+            .changes()
+            .drop(1)
+            .onEach { loadRecommendations() }
+            .launchIn(presenterScope)
+
         val fetchMangaNeeded = !manga.initialized
         val fetchChaptersNeeded = runBlocking { getChaptersNow() }.isEmpty()
 
@@ -241,6 +273,7 @@ class MangaDetailsPresenter(
             }
 
             setTrackItems()
+            loadRecommendations()
         }
 
         refreshTracking(false)
@@ -433,7 +466,9 @@ class MangaDetailsPresenter(
     private suspend fun fetchMangaFromSource() {
         try {
             withIOContext {
-                val networkManga = source.getMangaDetails(manga.copy())
+                val networkManga = recommendationRepository.observeSourceRefresh(source) {
+                    source.getMangaDetails(manga.copy())
+                }
                 manga.prepareCoverUpdate(coverCache, networkManga, false)
                 manga.copyFrom(networkManga)
                 manga.initialized = true
@@ -465,7 +500,9 @@ class MangaDetailsPresenter(
     private suspend fun fetchChaptersFromSource(manualFetch: Boolean = true) {
         try {
             withIOContext {
-                val chapters = source.getChapterList(manga.copy())
+                val chapters = recommendationRepository.observeSourceRefresh(source) {
+                    source.getChapterList(manga.copy())
+                }
                 val (added, removed) = withIOContext { syncChaptersWithSource(chapters, manga, source) }
                 if (added.isNotEmpty()) {
                     if (manga.shouldDownloadNewChapters(preferences) && manualFetch) {
@@ -513,7 +550,106 @@ class MangaDetailsPresenter(
             withUIContext {
                 view?.updateChapters()
             }
+            loadRecommendations(forceRefresh = true)
         }
+    }
+
+    fun loadRecommendations(forceRefresh: Boolean = false) {
+        if (!::manga.isInitialized) return
+        if (!RecommendationSourcePolicyStore(preferences).get(manga.source).enabled) {
+            recommendationJob?.cancel()
+            recommendationTarget = null
+            recommendationRows = RecommendationRows(isFinal = true)
+            recommendationFavoriteUrls = emptySet()
+            view?.updateRecommendations()
+            return
+        }
+        val metadataFingerprint = listOf(
+            manga.initialized,
+            manga.author,
+            manga.artist,
+            manga.genre,
+            manga.description,
+        ).joinToString("|").hashCode()
+        val target = "${manga.source}:${manga.url}:$metadataFingerprint"
+        if (!forceRefresh && recommendationTarget == target && recommendationJob?.isActive == true) return
+        if (!forceRefresh && recommendationTarget == target && recommendationRows.isFinal) {
+            view?.updateRecommendations()
+            return
+        }
+        recommendationJob?.cancel()
+        recommendationTarget = target
+        val generation = recommendationGeneration.incrementAndGet()
+        recommendationJob = presenterScope.launchIO {
+            recommendationRepository.observeRecommendations(
+                source = source,
+                manga = manga.copy(),
+                aniListId = tracks.firstOrNull { it.sync_id == TrackManager.ANILIST }?.media_id,
+                forceRefresh = forceRefresh,
+                sessionExcludedUrls = RecommendationNavigationTrail.urls(manga.source),
+                sessionExcludedWorkKeys = RecommendationNavigationTrail.workKeys(manga.source),
+            ).collectLatest { freshRows ->
+                if (
+                    recommendationTarget != target ||
+                    recommendationGeneration.get() != generation ||
+                    !RecommendationSourcePolicyStore(preferences).get(manga.source).enabled
+                ) {
+                    return@collectLatest
+                }
+                val rows = freshRows.copy(
+                    creatorWorks = resolveRecommendationRow(
+                        previous = recommendationRows.creatorWorks,
+                        fresh = freshRows.creatorWorks,
+                        authoritative = freshRows.creatorAuthoritative,
+                    ),
+                    similarManga = resolveRecommendationRow(
+                        previous = recommendationRows.similarManga,
+                        fresh = freshRows.similarManga,
+                        authoritative = freshRows.similarAuthoritative,
+                    ),
+                )
+                recommendationRows = rows
+                recommendationFavoriteUrls = recommendationFavoriteUrls + (rows.creatorWorks + rows.similarManga)
+                    .mapNotNull { item ->
+                        getManga.awaitByUrlAndSource(item.url, manga.source)
+                            ?.takeIf(Manga::favorite)
+                            ?.url
+                    }
+                    .toSet()
+                if (freshRows.isFinal && (freshRows.creatorWorks.isNotEmpty() || freshRows.similarManga.isNotEmpty())) {
+                    recommendationRepository.recordShown(
+                        sourceId = manga.source,
+                        target = manga.copy(),
+                        manga = freshRows.creatorWorks + freshRows.similarManga,
+                    )
+                }
+                withUIContext { view?.updateRecommendations() }
+            }
+        }
+        recommendationJob?.let { RecommendationTaskRegistry.register(manga.source, it) }
+    }
+
+    suspend fun recommendationToLocal(sourceManga: SManga): Manga {
+        check(source.id == manga.source) { "Recommendation source changed while opening a card" }
+        var local = getManga.awaitByUrlAndSource(sourceManga.url, source.id)
+        if (local == null) {
+            local = Manga.create(sourceManga.url, sourceManga.title, source.id).apply {
+                copyFrom(sourceManga)
+                initialized = sourceManga.hasUsableRecommendationDetails()
+            }
+            local.id = insertManga.await(local)
+        } else if (!local.favorite) {
+            local.title = sourceManga.title
+            local.copyFrom(sourceManga)
+            local.initialized = sourceManga.hasUsableRecommendationDetails()
+            updateManga.await(local.toMangaUpdate())
+        }
+        return local
+    }
+
+    fun markRecommendationFavorite(url: String) {
+        recommendationFavoriteUrls = recommendationFavoriteUrls + url
+        view?.updateRecommendations()
     }
 
     private fun trimException(e: java.lang.Exception): String {
@@ -1143,4 +1279,22 @@ class MangaDetailsPresenter(
         const val TENS_OF_CHAPTERS = 2
         const val MULTIPLE_SEASONS = 3
     }
+}
+
+private fun resolveRecommendationRow(
+    previous: List<SManga>,
+    fresh: List<SManga>,
+    authoritative: Boolean,
+): List<SManga> = when {
+    fresh.isNotEmpty() -> fresh
+    authoritative -> emptyList()
+    else -> previous
+}
+
+private fun SManga.hasUsableRecommendationDetails(): Boolean {
+    if (!initialized) return false
+    return !author.isNullOrBlank() ||
+        !artist.isNullOrBlank() ||
+        !description.isNullOrBlank() ||
+        !genre.isNullOrBlank()
 }
