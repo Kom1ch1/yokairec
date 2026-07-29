@@ -23,7 +23,6 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.newSingleThreadContext
@@ -57,7 +56,11 @@ class RollingUniFileLogWriter(
             }
     )
 
-    private val loggingChannel: Channel<ByteArray> = Channel()
+    // Logging must never block the caller. In particular, App.onCreate logs before the first
+    // activity is drawn, while the configured external directory may no longer be writable after
+    // an Android upgrade. A buffered channel lets the writer drain asynchronously and drops new
+    // file-log entries safely if the writer is unavailable.
+    private val loggingChannel: Channel<ByteArray> = Channel(Channel.BUFFERED)
 
     init {
         coroutineScope.launchIO {
@@ -87,7 +90,7 @@ class RollingUniFileLogWriter(
                 appendLine(throwable.stackTraceToString())
             }
         }
-        loggingChannel.trySendBlocking(log.toByteArray())
+        loggingChannel.trySend(log.toByteArray())
     }
 
     private fun formatMessage(severity: Severity, tag: Tag?, message: Message): String =
@@ -130,7 +133,7 @@ class RollingUniFileLogWriter(
     }
 
     private suspend fun writer() = withIOContext {
-        val logFilePath = pathForLogIndex(0)
+        val logFilePath = runCatching { pathForLogIndex(0) }.getOrNull()
 
         if (logFilePath?.exists() == true) {
             maybeRollLogs(fileSize(logFilePath))
@@ -158,28 +161,39 @@ class RollingUniFileLogWriter(
             return newLog?.openOutputStream(true)
         }
 
-        var currentLogSink = openNewOutput()
+        var currentLogSink = runCatching { openNewOutput() }
+            .onFailure {
+                println("RollingUniFileLogWriter: Unable to open log file; file logging is disabled")
+                it.printStackTrace()
+            }
+            .getOrNull()
 
         while (currentCoroutineContext().isActive) {
             val result = loggingChannel.receiveCatching()
+            val bytes = result.getOrNull() ?: break
 
-            val rolled = maybeRollLogs(fileSize(logFilePath))
-            if (rolled) {
-                currentLogSink?.close()
-                currentLogSink = openNewOutput()
-            }
+            if (currentLogSink == null) continue
 
-            result.getOrNull()?.let {
-                try {
-                    currentLogSink?.write(it)
-                } catch (e: IOException) {
-                    // Probably "Permission Denied" is back to haunt me
-                    println("RollingUniFileLogWriter: Failed to write to log file")
-                    e.printStackTrace()
+            try {
+                val rolled = maybeRollLogs(fileSize(logFilePath))
+                if (rolled) {
+                    currentLogSink.close()
+                    currentLogSink = openNewOutput()
                 }
-            }
 
-            currentLogSink?.flush()
+                currentLogSink?.write(bytes)
+                currentLogSink?.flush()
+            } catch (e: IOException) {
+                println("RollingUniFileLogWriter: Failed to write to log file; file logging is disabled")
+                e.printStackTrace()
+                runCatching { currentLogSink?.close() }
+                currentLogSink = null
+            } catch (e: SecurityException) {
+                println("RollingUniFileLogWriter: Log file permission denied; file logging is disabled")
+                e.printStackTrace()
+                runCatching { currentLogSink?.close() }
+                currentLogSink = null
+            }
         }
     }
 
