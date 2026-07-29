@@ -62,8 +62,10 @@ fun Call.asObservable(): Observable<Response> {
 fun Call.asObservableSuccess(): Observable<Response> {
     return asObservable().doOnNext { response ->
         if (!response.isSuccessful) {
+            val retryAfter = response.header("Retry-After")
+            val rateLimit = response.header("X-RateLimit-Limit")?.trim()?.toIntOrNull()
             response.close()
-            throw HttpException(response.code)
+            throw HttpException(response.code, retryAfter, rateLimit)
         }
     }
 }
@@ -111,8 +113,10 @@ suspend fun Call.awaitSuccess(): Response {
     val callStack = Exception().stackTrace.run { copyOfRange(1, size) }
     val response = await(callStack)
     if (!response.isSuccessful) {
+        val retryAfter = response.header("Retry-After")
+        val rateLimit = response.header("X-RateLimit-Limit")?.trim()?.toIntOrNull()
         response.close()
-        throw HttpException(response.code).apply { stackTrace = callStack }
+        throw HttpException(response.code, retryAfter, rateLimit).apply { stackTrace = callStack }
     }
     return response
 }
@@ -151,4 +155,8 @@ fun <T> Json.decodeFromJsonResponse(
  * @since extensions-lib 1.5
  * @param code [Int] the HTTP status code
  */
-class HttpException(val code: Int) : IllegalStateException("HTTP error $code")
+class HttpException(
+    val code: Int,
+    val retryAfter: String? = null,
+    val rateLimit: Int? = null,
+) : IllegalStateException("HTTP error $code")
